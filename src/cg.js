@@ -1,12 +1,17 @@
 // CoinGecko Pro on-chain (GeckoTerminal) API for Solana tokens. Key from CG_API_KEY, sent only in the
 // x-cg-pro-api-key header, so every source URL we record is safe to show to the caller.
 // Field names follow docs.coingecko.com (token-info-contract-address, top-pools-contract-address, onchain-simple-price),
-// read 2026-12-11. Not yet run against live data: no key yet.
+// read 2026-12-11, calibrated against live responses for 8 tokens the same day (see test/fixtures/live/).
 import { getJson } from "./http.js";
 
 export const CG_BASE = "https://pro-api.coingecko.com/api/v3/onchain";
 export const NETWORK = "solana";
 export const WSOL = "So11111111111111111111111111111111111111112";
+export const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+export const USDT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+// Liquidity only counts pools paired against these. Live data 2026-12-11: USDC's and SOL's pool lists are topped by
+// spam pairs ("Stellar / USDC", "MONERO / SOL") reporting $0.8–9.8B reserves priced off a fake counterpart.
+export const TRUSTED_QUOTES = new Set([WSOL, USDC, USDT]);
 
 export function cgKey(env = globalThis.process ? process.env : {}) {
   const k = env.CG_API_KEY;
@@ -22,15 +27,15 @@ export const urls = {
 };
 
 const num = (v) => (v === null || v === undefined || v === "" ? null : Number.isFinite(Number(v)) ? Number(v) : null);
-// mint_authority / freeze_authority are documented as nullable strings with example "no".
-// "no" = revoked; null/missing = unknown; "yes" or an address = still active.
+// mint_authority / freeze_authority: live values are "yes", "no" or null (null seen for PYUSD, a Token-2022 mint).
+// "no" = revoked; null/missing = unknown; "yes" (or an address) = still active. CoinGecko gives no address: RPC does.
 export function authority(v) {
   if (v === null || v === undefined || v === "") return { active: null, raw: v ?? null };
   const s = String(v).trim();
   if (/^(no|none|false|revoked|null)$/i.test(s)) return { active: false, raw: s };
   return { active: true, address: /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s) ? s : null, raw: s };
 }
-// is_honeypot is documented as boolean or string (example "unknown").
+// is_honeypot is documented as boolean or string; every Solana token sampled 2026-12-11 returned "unknown".
 export function honeypot(v) {
   if (v === true || /^(yes|true)$/i.test(String(v))) return true;
   if (v === false || /^(no|false)$/i.test(String(v))) return false;
@@ -64,9 +69,12 @@ export function parsePools(json, url, mint) {
     const quoteId = rel.quote_token && rel.quote_token.data && rel.quote_token.data.id;
     const dexId = rel.dex && rel.dex.data && rel.dex.data.id;
     const side = baseId === tokenId ? "base" : quoteId === tokenId ? "quote" : "unknown";
+    const otherId = side === "base" ? quoteId : side === "quote" ? baseId : null;
+    const counterpart = otherId ? otherId.replace(/^solana_/, "") : null;
     return {
-      address: a.address, name: a.name ?? null, dex: dexId ? (included.get(dexId) || {}).name || dexId : null,
-      token_side: side,
+      address: a.address, name: a.name ?? null, dex: dexId ? (included.get(dexId) || {}).name || dexId : null, dex_id: dexId || null,
+      token_side: side, counterpart, counterpart_trusted: counterpart !== null && TRUSTED_QUOTES.has(counterpart),
+      fdv_usd: num(a.fdv_usd), market_cap_usd: num(a.market_cap_usd),
       reserve_usd: num(a.reserve_in_usd),
       token_price_usd: num(a.token_price_usd ?? (side === "quote" ? a.quote_token_price_usd : a.base_token_price_usd)),
       created_at: a.pool_created_at ?? null,

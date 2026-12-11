@@ -29,11 +29,15 @@ const u64 = (b, o) => { let v = 0n; for (let i = 7; i >= 0; i--) v = (v << 8n) |
 const key = (b, o) => b58encode(b.subarray(o, o + 32));
 const optKey = (b, o) => { const k = b.subarray(o, o + 32); return k.every((x) => x === 0) ? null : b58encode(k); };   // OptionalNonZeroPubkey
 
-// Token-2022 extension type ids (spl-token-2022 ExtensionType enum).
-export const EXT = { 1: "TransferFeeConfig", 3: "MintCloseAuthority", 4: "ConfidentialTransferMint", 5: "DefaultAccountState", 6: "ImmutableOwner",
-  8: "NonTransferable", 9: "InterestBearingConfig", 11: "PermanentDelegate", 13: "TransferHook", 15: "ConfidentialTransferFeeConfig",
-  17: "MetadataPointer", 18: "TokenMetadata", 19: "GroupPointer", 20: "TokenGroup", 21: "GroupMemberPointer", 22: "TokenGroupMember",
-  23: "ConfidentialMintBurn", 24: "ScaledUiAmount", 25: "Pausable" };
+// Token-2022 extension type ids (spl-token-2022 ExtensionType enum, u16). Checked against live PYUSD 2026-12-11,
+// whose mint carries 3,12,1,4,16,14,18,19 = MintCloseAuthority, PermanentDelegate, TransferFeeConfig,
+// ConfidentialTransferMint, ConfidentialTransferFeeConfig, TransferHook, MetadataPointer, TokenMetadata.
+export const EXT = { 1: "TransferFeeConfig", 2: "TransferFeeAmount", 3: "MintCloseAuthority", 4: "ConfidentialTransferMint", 5: "ConfidentialTransferAccount",
+  6: "DefaultAccountState", 7: "ImmutableOwner", 8: "MemoTransfer", 9: "NonTransferable", 10: "InterestBearingConfig", 11: "CpiGuard",
+  12: "PermanentDelegate", 13: "NonTransferableAccount", 14: "TransferHook", 15: "TransferHookAccount", 16: "ConfidentialTransferFeeConfig",
+  17: "ConfidentialTransferFeeAmount", 18: "MetadataPointer", 19: "TokenMetadata", 20: "GroupPointer", 21: "TokenGroup", 22: "GroupMemberPointer",
+  23: "TokenGroupMember", 24: "ConfidentialMintBurn", 25: "ScaledUiAmount", 26: "Pausable", 27: "PausableAccount" };
+export const EXT_ID = Object.fromEntries(Object.entries(EXT).map(([k, v]) => [v, Number(k)]));
 
 function decodeExtension(type, v) {
   const name = EXT[type] || `Unknown(${type})`;
@@ -44,11 +48,10 @@ function decodeExtension(type, v) {
       Object.assign(e, { authority: optKey(v, 0), older: fee(72), newer: fee(90) });
       e.max_bps = Math.max(e.older.bps, e.newer.bps);
     } else if (type === 3) e.authority = optKey(v, 0);
-    else if (type === 5) e.state = ["uninitialized", "initialized", "frozen"][v[0]] || String(v[0]);
-    else if (type === 11) e.delegate = optKey(v, 0);
-    else if (type === 13) { e.authority = optKey(v, 0); e.program_id = optKey(v, 32); }
-    else if (type === 25) { e.authority = optKey(v, 0); e.paused = v[32] === 1; }
-    else if (type === 24 && v.length >= 56) e.authority = optKey(v, 0);
+    else if (type === 6) e.state = ["uninitialized", "initialized", "frozen"][v[0]] || String(v[0]);
+    else if (type === 12) e.delegate = optKey(v, 0);
+    else if (type === 14) { e.authority = optKey(v, 0); e.program_id = optKey(v, 32); }
+    else if (type === 26) { e.authority = optKey(v, 0); e.paused = v[32] === 1; }
   } catch { e.decode_error = true; }
   return e;
 }

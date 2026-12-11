@@ -26,12 +26,12 @@ export function buildMint({ mintAuth = null, freezeAuth = null, supply = 1000000
 const cat = (...a) => { const out = new Uint8Array(a.reduce((s, x) => s + x.length, 0)); let o = 0; for (const x of a) { out.set(x, o); o += x.length; } return out; };
 export const ext = {
   transferFee: (bps, authority = 9) => ({ type: 1, value: cat(authority === null ? new Uint8Array(32) : raw(authority), new Uint8Array(32), le(0, 8), le(0, 8), le(10n ** 12n, 8), le(bps, 2), le(800, 8), le(10n ** 12n, 8), le(bps, 2)) }),
-  permanentDelegate: (n = 10) => ({ type: 11, value: raw(n) }),
-  transferHook: (n = 11) => ({ type: 13, value: cat(raw(n), raw(n + 1)) }),
-  defaultFrozen: () => ({ type: 5, value: Uint8Array.of(2) }),
-  nonTransferable: () => ({ type: 8, value: new Uint8Array(0) }),
-  pausable: (paused) => ({ type: 25, value: cat(raw(12), Uint8Array.of(paused ? 1 : 0)) }),
-  metadataPointer: () => ({ type: 17, value: cat(raw(13), raw(14)) }),
+  permanentDelegate: (n = 10) => ({ type: 12, value: raw(n) }),
+  transferHook: (n = 11) => ({ type: 14, value: cat(raw(n), raw(n + 1)) }),
+  defaultFrozen: () => ({ type: 6, value: Uint8Array.of(2) }),
+  nonTransferable: () => ({ type: 9, value: new Uint8Array(0) }),
+  pausable: (paused) => ({ type: 26, value: cat(raw(12), Uint8Array.of(paused ? 1 : 0)) }),
+  metadataPointer: () => ({ type: 18, value: cat(raw(13), raw(14)) }),
 };
 const b64 = (u8) => btoa(String.fromCharCode(...u8));
 

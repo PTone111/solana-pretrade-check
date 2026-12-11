@@ -5,8 +5,12 @@ import { cgSnapshot, WSOL } from "./cg.js";
 import { readMint, compareWithCg, DEFAULT_RPC } from "./solana.js";
 
 export const CFG = {
-  liquidity_usd: { block_below: 10000, warn_below: 50000 },
+  // block floor lowered 10k -> 5k on 2026-12-11: a freshly graduated pump.fun token (UP) had $8.4k in its PumpSwap
+  // pool at SOL $58. Exit risk for small buys is covered by price_impact, which scales with the buy size.
+  liquidity_usd: { block_below: 5000, warn_below: 50000 },
   price_impact_pct: { warn_above: 1, block_above: 5 },
+  // CoinGecko's top-10 bucket includes pools, CEX and treasury wallets: live JUP 64.7%, SOL 59.8%, PYUSD 84.6%,
+  // LIBRA (Feb 2025 rug) 98.8%. Established tokens are therefore capped at info; others warn > 50, block > 80.
   top10_pct: { warn_above: 50, block_above: 80 },
   developer_pct: { warn_above: 10, block_above: 30 },
   transfer_fee_bps: { warn_above: 100, block_above: 1000 },
@@ -16,20 +20,49 @@ export const CFG = {
   // not a rug setup, so authority and concentration findings are capped at warn.
   mature: { liquidity_usd: 1000000 },
   pool_min_reserve_usd: 1000, pools_used: 5,
+  // LIBRA's remaining SOL/USDC pools (2026-12-11) were dead DLMM pools: zero 24h volume, priced 8x-385x the aggregate
+  // price. Their reserve is not executable depth. With 2+ candidate pools, ones this far from the aggregate are dropped.
+  pool_price_outlier_ratio: 0.5,
 };
 const RANK = { pass: 0, info: 0, warn: 1, block: 2 };
 const r2 = (x) => (x === null || x === undefined ? null : Math.round(x * 100) / 100);
 
-function poolDepth(pools) {
-  const used = (Array.isArray(pools) ? pools : []).filter((p) => p.reserve_usd >= CFG.pool_min_reserve_usd)
-    .sort((a, b) => b.reserve_usd - a.reserve_usd).slice(0, CFG.pools_used);
-  return { used, total: used.reduce((s, p) => s + p.reserve_usd, 0) };
+// Which pools count as real depth. Live data showed two failure modes (2026-12-11):
+//  - spam pairs: USDC's and SOL's pool lists are topped by "Stellar / USDC", "MONERO / SOL" at $0.8-9.8B reserve;
+//  - one-sided pools: LIBRA had a "LIBRA / USDC" pool at $20M reserve against a $448k market cap, i.e. almost all LIBRA.
+//  - dead pools: see CFG.pool_price_outlier_ratio.
+// A pool counts only if it pairs the token with SOL/USDC/USDT, its reserve does not exceed the token's market cap and
+// (when 2+ pools qualify) its price is within the outlier ratio of the aggregate price.
+export function classifyPools(pools, marketCapUsd, refPriceUsd) {
+  const used = [], excluded = [];
+  for (const p of Array.isArray(pools) ? pools : []) {
+    if (!(p.reserve_usd >= CFG.pool_min_reserve_usd)) continue;
+    const cap = marketCapUsd || p.market_cap_usd || p.fdv_usd;
+    if (!p.counterpart_trusted) excluded.push({ ...p, reason: "untrusted_pair" });
+    else if (cap && p.reserve_usd > cap) excluded.push({ ...p, reason: "reserve_exceeds_market_cap" });
+    else used.push(p);
+  }
+  let kept = used;
+  if (refPriceUsd > 0 && used.length >= 2) {
+    kept = [];
+    for (const p of used) {
+      const off = p.token_price_usd > 0 ? Math.abs(p.token_price_usd / refPriceUsd - 1) : 0;
+      if (off > CFG.pool_price_outlier_ratio) excluded.push({ ...p, reason: "price_outlier" }); else kept.push(p);
+    }
+  }
+  const byReserve = (a, b) => b.reserve_usd - a.reserve_usd;
+  return { used: kept.sort(byReserve), excluded: excluded.sort(byReserve) };
+}
+function poolDepth(pools, marketCapUsd, refPriceUsd) {
+  const { used: all, excluded } = classifyPools(pools, marketCapUsd, refPriceUsd);
+  const used = all.slice(0, CFG.pools_used);
+  return { used, excluded, total: used.reduce((s, p) => s + p.reserve_usd, 0) };
 }
 // Buying with x USD against a constant-product pool whose quote side holds q USD: execution price is (q+x)/q of mid,
 // so impact vs mid = x / (q + x). q ~ reserve/2. Splitting across pools optimally behaves like one pool with the summed
 // depth, which is what an aggregator approximates. CLMM/DLMM depth near the price can differ: it is an estimate.
-export function estimateImpact(amountUsd, pools) {
-  const { used, total } = poolDepth(pools);
+export function estimateImpact(amountUsd, pools, marketCapUsd, refPriceUsd) {
+  const { used, total } = poolDepth(pools, marketCapUsd, refPriceUsd);
   if (!used.length || !(amountUsd > 0)) return null;
   const q = total / 2, qBest = used[0].reserve_usd / 2;
   return { method: "pool_liquidity_estimate", aggregate_pct: (amountUsd / (q + amountUsd)) * 100, best_pool_pct: (amountUsd / (qBest + amountUsd)) * 100,
@@ -64,9 +97,13 @@ export async function check(mint, opts = {}) {
   }
 
   // ---- liquidity, maturity ----
-  const depth = poolDepth(pools);
-  const liquidity = depth.used.length ? depth.total : price && price.total_reserve_usd;
-  const liqSrc = depth.used.length ? depth.used[0].source : price && price.source;
+  const mcap = price ? price.market_cap_usd : null;
+  const refPrice = price ? price.price_usd : null;
+  const depth = poolDepth(pools, mcap, refPrice);
+  // When pools came back but none qualified, liquidity is 0: price.total_reserve_usd sums the same spam pools.
+  const havePools = !!(pools && pools.length);
+  const liquidity = depth.used.length ? depth.total : havePools ? 0 : price && price.total_reserve_usd;
+  const liqSrc = havePools ? pools[0].source : price && price.source;
   const mature = !!(liquidity >= CFG.mature.liquidity_usd && info && (info.gt_verified || info.coingecko_coin_id));
   const cap = (lvl) => (mature && lvl === "block" ? "warn" : lvl);
 
@@ -106,8 +143,9 @@ export async function check(mint, opts = {}) {
     if (info.is_honeypot === true) add("honeypot", "block", info.is_honeypot_raw, "must not be flagged", info.source, "CoinGecko flags this token as a honeypot.", "CoinGecko 标记为蜜罐。");
     else add("honeypot", info.is_honeypot === false ? "pass" : "info", info.is_honeypot_raw, "must not be flagged", info.source, info.is_honeypot === false ? "Not flagged as honeypot." : "Honeypot status unknown at CoinGecko.", info.is_honeypot === false ? "未被标记为蜜罐。" : "CoinGecko 蜜罐状态未知。");
     if (info.top10_pct !== null) {
-      const v = info.top10_pct; const lvl = v > CFG.top10_pct.block_above ? cap("block") : v > CFG.top10_pct.warn_above ? "warn" : "pass";
-      add("top10_concentration", lvl, r2(v), `warn > ${CFG.top10_pct.warn_above}%, block > ${CFG.top10_pct.block_above}%`, info.source,
+      const v = info.top10_pct; const raw = v > CFG.top10_pct.block_above ? "block" : v > CFG.top10_pct.warn_above ? "warn" : "pass";
+      const lvl = mature && raw !== "pass" ? "info" : raw;
+      add("top10_concentration", lvl, r2(v), `warn > ${CFG.top10_pct.warn_above}%, block > ${CFG.top10_pct.block_above}%` + (mature ? " (info only: established token)" : ""), info.source,
         `Top 10 holders own ${r2(v)}% of supply (includes pools, CEX and treasury wallets).`, `前 10 持币地址占 ${r2(v)}%（含池子、交易所和金库地址）。`);
     }
     if (info.developer_holding_pct !== null) {
@@ -121,12 +159,15 @@ export async function check(mint, opts = {}) {
   // ---- liquidity and price impact ----
   if (liquidity === null || liquidity === undefined) add("liquidity", "warn", "unknown", `block < $${CFG.liquidity_usd.block_below}`, null, "No pool liquidity data.", "无池子流动性数据。");
   else add("liquidity", liquidity < CFG.liquidity_usd.block_below ? "block" : liquidity < CFG.liquidity_usd.warn_below ? "warn" : "pass", Math.round(liquidity),
-    `block < $${CFG.liquidity_usd.block_below}, warn < $${CFG.liquidity_usd.warn_below}`, liqSrc, `Liquidity across top pools $${Math.round(liquidity)}.`, `主要池子流动性合计 $${Math.round(liquidity)}。`);
+    `block < $${CFG.liquidity_usd.block_below}, warn < $${CFG.liquidity_usd.warn_below}`, liqSrc, `Liquidity across top SOL/USDC/USDT pools $${Math.round(liquidity)}.`, `SOL/USDC/USDT 主要池子流动性合计 $${Math.round(liquidity)}。`);
+  if (depth.excluded.length) add("pools_excluded", "info", depth.excluded.slice(0, 5).map((p) => ({ name: p.name, dex: p.dex_id, reserve_usd: Math.round(p.reserve_usd), reason: p.reason })),
+    `SOL/USDC/USDT pair, reserve <= market cap, price within ${CFG.pool_price_outlier_ratio * 100}% of aggregate`, pools[0].source, `${depth.excluded.length} pools not counted as liquidity (non-SOL/USDC/USDT pair, reserve above market cap, or price far from the aggregate).`,
+    `${depth.excluded.length} 个池子未计入流动性（非 SOL/USDC/USDT 交易对、储备超过市值或价格严重偏离）。`);
 
   let impact = null;
   if (amountUsd) {
     if (opts.jupiter) { try { impact = await opts.jupiter(mint, amountUsd); } catch (e) { impact = null; } }
-    if (!impact) impact = estimateImpact(amountUsd, pools);
+    if (!impact) impact = estimateImpact(amountUsd, pools, mcap, refPrice);
     if (impact) {
       const v = impact.aggregate_pct ?? impact.price_impact_pct;
       add("price_impact", v > CFG.price_impact_pct.block_above ? "block" : v > CFG.price_impact_pct.warn_above ? "warn" : "pass", r2(v),
@@ -136,11 +177,13 @@ export async function check(mint, opts = {}) {
   } else add("amount_usd", "warn", "unknown", "SOL price needed", null, "SOL price unavailable: buy size could not be converted to USD.", "无 SOL 价格，无法把买入金额换算成美元。");
 
   // ---- age, price consistency ----
+  // The pools endpoint returns at most 20 pools ranked by activity, not age: USDC's list held only pools from the last
+  // 10 days. So "oldest returned pool" is a lower bound on age, and established tokens never get an age warning.
   const created = (pools || []).map((p) => Date.parse(p.created_at)).filter(Number.isFinite);
   if (created.length) {
     const ageH = (now - Math.min(...created)) / 3600000;
-    add("token_age", ageH < CFG.young_token_hours ? "warn" : "pass", r2(ageH), `warn < ${CFG.young_token_hours} h since first pool`, pools[0].source,
-      `Oldest pool is ${r2(ageH)} hours old.`, `最早的池子创建于 ${r2(ageH)} 小时前。`);
+    add("token_age", ageH < CFG.young_token_hours && !mature ? "warn" : "pass", r2(ageH), `warn < ${CFG.young_token_hours} h since first pool (lower bound)`, pools[0].source,
+      `Oldest listed pool is ${r2(ageH)} hours old.`, `所列最早的池子创建于 ${r2(ageH)} 小时前。`);
   }
   if (price && price.price_usd && depth.used[0] && depth.used[0].token_price_usd) {
     const gap = Math.abs(depth.used[0].token_price_usd / price.price_usd - 1) * 100;

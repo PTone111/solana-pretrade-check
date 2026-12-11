@@ -81,7 +81,8 @@ test("Jupiter quote hook is used when supplied", async () => {
 });
 
 test("impact estimate math", () => {
-  const e = estimateImpact(1000, [{ reserve_usd: 100000 }, { reserve_usd: 100000 }, { reserve_usd: 10 }]);
+  const P = (r) => ({ reserve_usd: r, counterpart_trusted: true });
+  const e = estimateImpact(1000, [P(100000), P(100000), P(10)]);
   assert.equal(e.pools_used, 2); assert.ok(Math.abs(e.aggregate_pct - (1000 / 101000) * 100) < 1e-9);
   assert.ok(e.best_pool_pct > e.aggregate_pct);
   assert.equal(estimateImpact(1000, []), null);
