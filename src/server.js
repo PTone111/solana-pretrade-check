@@ -19,9 +19,21 @@ const EXAMPLE = { mint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", verdict: 
 
 const SOLANA_MAINNET = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp";
 const USDC_SOL = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+// Solana devnet (test money only). CAIP-2 id, devnet USDC mint and PayAI's devnet fee payer were read from
+// GET https://facilitator.payai.network/supported on 2026-12-11 (kind x402Version 2, scheme exact).
+// The fee payer default applies only to the default PayAI facilitator; another facilitator needs SVM_FEE_PAYER_DEVNET.
+export const SOLANA_DEVNET = "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1";
+export const USDC_SOL_DEVNET = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU";
+const PAYAI = "https://facilitator.payai.network";
+const PAYAI_DEVNET_FEE_PAYER = "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4";
+const facilitator = (env) => (env.FACILITATOR || PAYAI).replace(/\/$/, "");
+// Receiving addresses are configuration only (PAYTO_*). This code never creates, holds or signs with a wallet.
+// A Solana option is offered only when payTo and fee payer are valid base58 32-byte addresses.
 export function options(env) {
   const o = [];
-  if (env.PAYTO_SOLANA && env.SVM_FEE_PAYER) o.push({ network: SOLANA_MAINNET, asset: USDC_SOL, decimals: 6, payTo: env.PAYTO_SOLANA, extra: { feePayer: env.SVM_FEE_PAYER } });
+  if (isMint(env.PAYTO_SOLANA || "") && isMint(env.SVM_FEE_PAYER || "")) o.push({ network: SOLANA_MAINNET, asset: USDC_SOL, decimals: 6, payTo: env.PAYTO_SOLANA, extra: { feePayer: env.SVM_FEE_PAYER } });
+  const devFee = env.SVM_FEE_PAYER_DEVNET || (facilitator(env) === PAYAI ? PAYAI_DEVNET_FEE_PAYER : "");
+  if (isMint(env.PAYTO_SOLANA_DEVNET || "") && isMint(devFee)) o.push({ network: SOLANA_DEVNET, asset: USDC_SOL_DEVNET, decimals: 6, payTo: env.PAYTO_SOLANA_DEVNET, extra: { feePayer: devFee }, testnet: true });
   if (env.PAYTO_BASE) o.push({ network: "eip155:8453", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", decimals: 6, payTo: env.PAYTO_BASE, extra: { name: "USD Coin", version: "2" } });
   return o;
 }
@@ -63,7 +75,7 @@ export async function paid(request, env, route, compute) {
   const opt = opts.find((o) => o.network === (payload.accepted && payload.accepted.network));
   if (!opt) return challenge(env, url, route, "unsupported_network");
   payload.resource = paymentRequired(env, url, route).resource;
-  const fac = (env.FACILITATOR || "https://facilitator.payai.network").replace(/\/$/, "");
+  const fac = facilitator(env);
   const body = { x402Version: 2, paymentPayload: payload, paymentRequirements: requirements(route, opt) };
   let v; try { v = await postJson(fac + "/verify", body); } catch { return json({ error: "facilitator_unavailable" }, 503); }
   if (v.status !== 200 || !pick(v.body, "isValid")) return challenge(env, url, route, "verify_failed");
@@ -125,7 +137,7 @@ export async function route(request, env, deps = {}) {
   if (u.pathname === "/mcp") return mcp(request, env, deps);
   if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
   if (u.pathname === "/") return json({ service: "solana-pretrade-check", product: PRODUCT, endpoints: [{ path: ROUTE.path, price_usd: options(env).length ? ROUTE.usd : 0, description: ROUTE.desc }], openapi: "/openapi.json", mcp: "/mcp",
-    pay_with: options(env).map((o) => `${o.network} ${o.asset}`), terms: "Experimental, unaudited, read-only. Not financial advice. Not charged if a result cannot be computed." });
+    pay_with: options(env).map((o) => `${o.network} ${o.asset}${o.testnet ? " (devnet test USDC, no real value)" : ""}`), terms: "Experimental, unaudited, read-only. Not financial advice. Not charged if a result cannot be computed." });
   if (u.pathname === "/health") return json({ ok: true });
   if (u.pathname === "/openapi.json") return json(openapi(u.origin));
   if (u.pathname !== ROUTE.path) return json({ error: "not_found" }, 404);
@@ -134,7 +146,8 @@ export async function route(request, env, deps = {}) {
   const q = parseQuery(u.searchParams);
   if (q.error) return json(q, 400);
   const run = deps.check || check;
-  return paid(request, env, ROUTE, () => run(q.mint, { amount_usd: q.amount_usd, amount_sol: q.amount_sol, cgKey: env.CG_API_KEY, rpcUrl: env.SOLANA_RPC_URL, kv: env.CACHE }));
+  return paid(request, env, ROUTE, () => run(q.mint, { amount_usd: q.amount_usd, amount_sol: q.amount_sol, cgKey: env.CG_API_KEY, rpcUrl: env.SOLANA_RPC_URL, kv: env.CACHE,
+    jupiter: env.JUPITER !== "off", jupKey: env.JUP_API_KEY }));
 }
 
 export default { fetch: (request, env) => route(request, env).catch((e) => json({ error: "internal_error", detail: String(e.message || e).slice(0, 120), charged: false }, 500)) };

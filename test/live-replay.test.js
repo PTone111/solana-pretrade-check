@@ -3,23 +3,12 @@
 // say about these tokens at the captured moment.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import { check } from "../src/check.js";
 import { parseInfo } from "../src/cg.js";
 import { _clearCache } from "../src/http.js";
 
-const DIR = path.join(path.dirname(new URL(import.meta.url).pathname), "fixtures", "live");
-export const load = (name) => JSON.parse(fs.readFileSync(path.join(DIR, `${name}.json`), "utf8"));
+import { load, replay } from "./fixtures/replay.js";
 
-export function replay(fx) {
-  globalThis.fetch = async (url, opt = {}) => {
-    const u = String(url);
-    if (u === fx.rpc_url) return Response.json(fx.rpc_getAccountInfo);
-    if (fx.responses[u]) return Response.json(fx.responses[u]);
-    throw new Error("not in fixture: " + u);
-  };
-}
 async function run(name, amount_usd) {
   _clearCache();
   const fx = load(name); replay(fx);

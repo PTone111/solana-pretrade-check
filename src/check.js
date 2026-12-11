@@ -3,6 +3,7 @@
 // function is supplied; otherwise it is estimated from pool liquidity (constant-product approximation).
 import { cgSnapshot, WSOL } from "./cg.js";
 import { readMint, compareWithCg, DEFAULT_RPC } from "./solana.js";
+import { jupiterImpact } from "./jupiter.js";
 
 export const CFG = {
   // block floor lowered 10k -> 5k on 2026-12-11: a freshly graduated pump.fun token (UP) had $8.4k in its PumpSwap
@@ -166,13 +167,22 @@ export async function check(mint, opts = {}) {
 
   let impact = null;
   if (amountUsd) {
-    if (opts.jupiter) { try { impact = await opts.jupiter(mint, amountUsd); } catch (e) { impact = null; } }
-    if (!impact) impact = estimateImpact(amountUsd, pools, mcap, refPrice);
+    // opts.jupiter: true = live Jupiter quote (src/jupiter.js), a function = injected quote (tests), falsy = estimate only.
+    const jupFn = typeof opts.jupiter === "function" ? opts.jupiter : opts.jupiter ? (m, s) => jupiterImpact(m, s, { now, key: opts.jupKey }) : null;
+    let jup = null;
+    if (jupFn) { try { jup = await jupFn(mint, { amountUsd, amountSol: opts.amount_sol, solPriceUsd: solPrice || (cg && cg.sol_price && cg.sol_price.price_usd) }); } catch { jup = null; } }
+    if (jup && jup.no_route) add("jupiter_route", "warn", jup.code, "Jupiter finds a route for this buy", jup.source,
+      "Jupiter found no swap route for this buy: the token may not be tradable right now.", "Jupiter 找不到这笔买入的兑换路径：该代币当前可能无法交易。");
+    if (jup && !jup.no_route) impact = jup;
+    if (!impact) {
+      impact = estimateImpact(amountUsd, pools, mcap, refPrice);
+      if (impact && jupFn) impact.fallback_reason = jup && jup.no_route ? "jupiter_no_route" : "jupiter_unavailable";
+    }
     if (impact) {
       const v = impact.aggregate_pct ?? impact.price_impact_pct;
       add("price_impact", v > CFG.price_impact_pct.block_above ? "block" : v > CFG.price_impact_pct.warn_above ? "warn" : "pass", r2(v),
         `warn > ${CFG.price_impact_pct.warn_above}%, block > ${CFG.price_impact_pct.block_above}%`, impact.source || depth.used.map((p) => p.source)[0],
-        `Estimated price impact for $${r2(amountUsd)}: ${r2(v)}% (${impact.method}).`, `买入 $${r2(amountUsd)} 预计价格冲击 ${r2(v)}%（${impact.method === "pool_liquidity_estimate" ? "按池子流动性估算" : impact.method}）。`);
+        `${impact.method === "jupiter_quote" ? "Jupiter quoted" : "Estimated"} price impact for $${r2(amountUsd)}: ${r2(v)}% (${impact.method}).`, `买入 $${r2(amountUsd)} ${impact.method === "jupiter_quote" ? "Jupiter 实时报价" : "按池子流动性估算"}价格冲击 ${r2(v)}%。`);
     } else add("price_impact", "warn", "unknown", `block > ${CFG.price_impact_pct.block_above}%`, null, "Price impact could not be estimated.", "无法估算价格冲击。");
   } else add("amount_usd", "warn", "unknown", "SOL price needed", null, "SOL price unavailable: buy size could not be converted to USD.", "无 SOL 价格，无法把买入金额换算成美元。");
 
