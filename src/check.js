@@ -5,6 +5,9 @@ import { cgSnapshot, WSOL } from "./cg.js";
 import { readMint, compareWithCg, DEFAULT_RPC } from "./solana.js";
 import { jupiterImpact } from "./jupiter.js";
 
+// CoinGecko attribution guide (brand.coingecko.com/resources/attribution-guide): on-chain data via the CoinGecko API.
+export const ATTRIBUTION = { text: "Powered by Coingecko API", url: "https://www.coingecko.com/en/api/?utm_source=solana-pretrade-check&utm_medium=referral" };
+
 export const CFG = {
   // block floor lowered 10k -> 5k on 2026-12-11: a freshly graduated pump.fun token (UP) had $8.4k in its PumpSwap
   // pool at SOL $58. Exit risk for small buys is covered by price_impact, which scales with the buy size.
@@ -218,6 +221,7 @@ export async function check(mint, opts = {}) {
     sources: [...new Set(checks.flatMap((c) => c.sources))],
     as_of: new Date(now).toISOString(),
     thresholds: CFG,
+    attribution: ATTRIBUTION,
     disclaimer: "Risk check on public data, not financial advice. Read-only: places no orders, holds no keys.",
   };
 }

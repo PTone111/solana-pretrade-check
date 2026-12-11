@@ -3,7 +3,7 @@
 // facilitator /verify -> compute -> /settle -> 200. Never charge for a result we failed to compute.
 // With no PAYTO_* configured the paid route runs free (local demo / judging mode).
 // UNVERIFIED: Solana exact-scheme details (extra.feePayer from the facilitator) have not been tested end to end.
-import { check } from "./check.js";
+import { check, ATTRIBUTION } from "./check.js";
 import { isMint } from "./solana.js";
 
 const PRODUCT = "Solana Pre-Trade Check: allow / warn / block before an agent buys a token";
@@ -206,7 +206,7 @@ export async function route(request, env, deps = {}) {
   if (u.pathname === "/mcp") return mcp(request, env, deps);
   if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
   if (u.pathname === "/") return json({ service: "solana-pretrade-check", product: PRODUCT, endpoints: [{ path: ROUTE.path, price_usd: options(env).length ? ROUTE.usd : 0, description: ROUTE.desc }], openapi: "/openapi.json", mcp: "/mcp",
-    pay_with: options(env).map((o) => `${o.network} ${o.asset}${o.testnet ? " (devnet test USDC, no real value)" : ""}`), terms: "Experimental, unaudited, read-only. Not financial advice. Not charged if a result cannot be computed.",
+    pay_with: options(env).map((o) => `${o.network} ${o.asset}${o.testnet ? " (devnet test USDC, no real value)" : ""}`), terms: "Experimental, unaudited, read-only. Not financial advice. Not charged if a result cannot be computed.", attribution: ATTRIBUTION,
     ...(options(env).length ? {} : { free_demo: { result_cache_s: limits(env).cache_s, new_checks_per_ip_per_min: limits(env).per_ip } }) });
   if (u.pathname === "/health") return json({ ok: true });
   if (u.pathname === "/openapi.json") return json(openapi(u.origin));

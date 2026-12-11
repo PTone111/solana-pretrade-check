@@ -88,3 +88,9 @@ test("impact estimate math", () => {
   assert.equal(estimateImpact(1000, []), null);
   assert.ok(CFG.price_impact_pct.block_above > CFG.price_impact_pct.warn_above);
 });
+
+test("every result carries the CoinGecko attribution (attribution guide wording + link)", async () => {
+  const { ATTRIBUTION } = await import("../src/check.js");
+  assert.equal(ATTRIBUTION.text, "Powered by Coingecko API");
+  assert.match(ATTRIBUTION.url, /^https:\/\/www\.coingecko\.com\/en\/api\//);
+});

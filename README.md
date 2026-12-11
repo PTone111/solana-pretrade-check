@@ -13,10 +13,21 @@ agent wants to buy X for $N ──► solana_pretrade_check(mint, amount_usd)  (
 allow → buy · warn → shrink or ask a human · block → don't buy
 ```
 
+[Powered by Coingecko API](https://www.coingecko.com/en/api/?utm_source=solana-pretrade-check&utm_medium=referral) · Live demo: https://solana-pretrade-check.x402-bsc-tools.workers.dev
+
+## Screenshots
+
+These frames come from the demo video. Each one shows a real response captured on 2026-12-11 (07:04 UTC): three from the live API, one from a live demo-agent run, and the MCP `tools/list`. The 402 challenge comes from a local server with `PAYTO_SOLANA_DEVNET` set.
+
+| | |
+|---|---|
+| ![LIBRA: block](docs/screenshots/libra-block.png) LIBRA $100 → **block** (top-10 98.77%, liquidity $2,763, no Jupiter route); each row lists its threshold and source request | ![USDC: warn](docs/screenshots/usdc-warn.png) USDC $100 → **warn** (issuer mint/freeze authority, capped at warn for an established token) |
+| ![Demo agent](docs/screenshots/demo-agent.png) Demo agent over MCP: 2 bought, 1 held, 2 skipped, no orders sent | ![MCP and x402](docs/screenshots/mcp-x402.png) MCP `tools/list` (live) and the x402 Solana devnet USDC challenge (local) |
+
 ## Quick start
 
 ```bash
-npm test                                   # 66 offline tests, no network, no key
+npm test                                   # 75 offline tests, no network, no key
 node bin/demo-agent.js --offline           # demo agent on replayed live data (captured 2026-12-11)
 node bin/cli.js --fixture rug              # offline synthetic scenarios: safe|rug|token2022|stablecoin|thin_small|thin_large|honeypot|bonding
 
@@ -28,6 +39,8 @@ node bin/demo-agent.js                     # same demo agent on live data
 CLI exit code: 0 allow, 1 warn, 2 block, 3 error. Node ≥ 20, no dependencies.
 
 ## How it uses CoinGecko
+
+Attribution: every response includes `attribution` ("Powered by Coingecko API" with a link, following the [attribution guide](https://brand.coingecko.com/resources/attribution-guide)). The service root (`GET /`) carries it too, and the CLI prints it under each result.
 
 All calls go to the CoinGecko Pro on-chain (GeckoTerminal) API at `https://pro-api.coingecko.com/api/v3/onchain`. The key goes only in the `x-cg-pro-api-key` header, so the source URLs shown to callers never contain it (`src/cg.js`).
 

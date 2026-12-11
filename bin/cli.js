@@ -31,7 +31,7 @@ function render(r) {
     for (const s of c.sources) lines.push(`        source: ${s}`);
   }
   const imp = r.estimates.price_impact;
-  lines.push("", `price $${r.estimates.price_usd ?? "?"}  liquidity $${r.estimates.liquidity_usd ?? "?"}  impact ${imp ? (imp.aggregate_pct ?? imp.price_impact_pct).toFixed(3) + "% (" + imp.method + (imp.fallback_reason ? ", " + imp.fallback_reason : "") + ")" : "?"}`, `as of ${r.as_of}. ${r.disclaimer}`);
+  lines.push("", `price $${r.estimates.price_usd ?? "?"}  liquidity $${r.estimates.liquidity_usd ?? "?"}  impact ${imp ? (imp.aggregate_pct ?? imp.price_impact_pct).toFixed(3) + "% (" + imp.method + (imp.fallback_reason ? ", " + imp.fallback_reason : "") + ")" : "?"}`, `as of ${r.as_of}. ${r.disclaimer}`, r.attribution ? `${r.attribution.text}: ${r.attribution.url}` : "");
   return lines.join("\n");
 }
 
