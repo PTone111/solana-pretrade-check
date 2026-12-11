@@ -1,7 +1,8 @@
-import { test } from "node:test";
+import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { route, options, atomic, parseQuery } from "../src/server.js";
+import { route, options, atomic, parseQuery, _resetGuard } from "../src/server.js";
+beforeEach(() => _resetGuard());
 import { SCENARIOS } from "./fixtures/scenarios.js";
 
 const MINT = SCENARIOS.safe.mint;

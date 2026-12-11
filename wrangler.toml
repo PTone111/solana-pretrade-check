@@ -4,5 +4,8 @@ compatibility_date = "2026-12-01"
 workers_dev = true
 
 # Public, non-secret configuration. CG_API_KEY is set only with `wrangler secret put CG_API_KEY`.
-[vars]
-PAYTO_SOLANA_DEVNET = "3wRBm8vRwy2TFfkDXNgxyBLA6cbcn814hyRpV9EHT8aB"
+# The live demo is FREE: no PAYTO_* is set, so /v1/pretrade-check returns results directly
+# (cached 300 s per mint+amount, at most 10 new checks per minute per IP).
+# Setting PAYTO_SOLANA_DEVNET turns on x402 devnet billing ($0.01 in Solana devnet test USDC), e.g.:
+# [vars]
+# PAYTO_SOLANA_DEVNET = "3wRBm8vRwy2TFfkDXNgxyBLA6cbcn814hyRpV9EHT8aB"

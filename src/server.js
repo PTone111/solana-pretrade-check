@@ -121,7 +121,7 @@ async function mcp(request, env, deps) {
   if (!msg.params || msg.params.name !== TOOL.name) return err(-32602, "unknown tool: " + (msg.params && msg.params.name));
   const u = new URL(ROUTE.path, request.url);
   for (const [k, v] of Object.entries(msg.params.arguments || {})) if (v !== null && v !== undefined) u.searchParams.set(k, String(v));
-  const headers = {}; const pay = msg.params._meta && msg.params._meta["x402/payment"];
+  const headers = { "cf-connecting-ip": clientIp(request) }; const pay = msg.params._meta && msg.params._meta["x402/payment"];
   if (pay) headers["PAYMENT-SIGNATURE"] = typeof pay === "string" ? pay : b64(pay);
   const inner = await route(new Request(u, { headers }), env, deps);
   const body = await inner.json().catch(() => ({}));
@@ -131,13 +131,45 @@ async function mcp(request, env, deps) {
   return ok(res);
 }
 
+// Free-mode guard: a public free endpoint spends the operator's CoinGecko quota, so results are cached per
+// (mint, amount) and fresh computations are rate-limited per client IP and per isolate. State is in isolate
+// memory only (no KV/Durable Object): simple, best effort, resets when the isolate is recycled.
+const GUARD = { results: new Map(), hits: new Map(), global: [] };
+export function _resetGuard() { GUARD.results.clear(); GUARD.hits.clear(); GUARD.global.length = 0; }
+const num = (v, d) => (Number(v) > 0 ? Number(v) : d);
+function limits(env) {
+  return { cache_s: num(env.RESULT_CACHE_S, 300), per_ip: num(env.RATE_PER_IP_PER_MIN, 10), global: num(env.RATE_GLOBAL_PER_MIN, 120) };
+}
+function cachedResult(key, ttl, now) {
+  const c = GUARD.results.get(key);
+  if (!c) return null;
+  if (now - c.at > ttl * 1000) { GUARD.results.delete(key); return null; }
+  return c;
+}
+function storeResult(key, body, now) {
+  if (GUARD.results.size >= 1000) GUARD.results.delete(GUARD.results.keys().next().value);
+  GUARD.results.set(key, { at: now, body });
+}
+// Sliding one-minute window. Returns seconds to wait, or 0 if allowed (and records the hit).
+function rateLimit(ip, lim, now) {
+  const win = 60000, keep = (a) => a.filter((t) => now - t < win);
+  const mine = keep(GUARD.hits.get(ip) || []); GUARD.global = keep(GUARD.global);
+  const full = mine.length >= lim.per_ip ? mine : GUARD.global.length >= lim.global ? GUARD.global : null;
+  if (full) { GUARD.hits.set(ip, mine); return Math.max(1, Math.ceil((win - (now - full[0])) / 1000)); }
+  mine.push(now); GUARD.global.push(now); GUARD.hits.set(ip, mine);
+  if (GUARD.hits.size > 5000) for (const [k, v] of GUARD.hits) if (!keep(v).length) GUARD.hits.delete(k);
+  return 0;
+}
+const clientIp = (request) => request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for")?.split(",")[0].trim() || "unknown";
+
 // deps.check lets tests and the CLI fixture mode swap the data layer.
 export async function route(request, env, deps = {}) {
   const u = new URL(request.url);
   if (u.pathname === "/mcp") return mcp(request, env, deps);
   if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
   if (u.pathname === "/") return json({ service: "solana-pretrade-check", product: PRODUCT, endpoints: [{ path: ROUTE.path, price_usd: options(env).length ? ROUTE.usd : 0, description: ROUTE.desc }], openapi: "/openapi.json", mcp: "/mcp",
-    pay_with: options(env).map((o) => `${o.network} ${o.asset}${o.testnet ? " (devnet test USDC, no real value)" : ""}`), terms: "Experimental, unaudited, read-only. Not financial advice. Not charged if a result cannot be computed." });
+    pay_with: options(env).map((o) => `${o.network} ${o.asset}${o.testnet ? " (devnet test USDC, no real value)" : ""}`), terms: "Experimental, unaudited, read-only. Not financial advice. Not charged if a result cannot be computed.",
+    ...(options(env).length ? {} : { free_demo: { result_cache_s: limits(env).cache_s, new_checks_per_ip_per_min: limits(env).per_ip } }) });
   if (u.pathname === "/health") return json({ ok: true });
   if (u.pathname === "/openapi.json") return json(openapi(u.origin));
   if (u.pathname !== ROUTE.path) return json({ error: "not_found" }, 404);
@@ -146,8 +178,20 @@ export async function route(request, env, deps = {}) {
   const q = parseQuery(u.searchParams);
   if (q.error) return json(q, 400);
   const run = deps.check || check;
-  return paid(request, env, ROUTE, () => run(q.mint, { amount_usd: q.amount_usd, amount_sol: q.amount_sol, cgKey: env.CG_API_KEY, rpcUrl: env.SOLANA_RPC_URL, kv: env.CACHE,
+  const compute = () => paid(request, env, ROUTE, () => run(q.mint, { amount_usd: q.amount_usd, amount_sol: q.amount_sol, cgKey: env.CG_API_KEY, rpcUrl: env.SOLANA_RPC_URL, kv: env.CACHE,
     jupiter: env.JUPITER !== "off", jupKey: env.JUP_API_KEY }));
+  if (options(env).length) return compute();   // paid mode: x402 already protects the upstream quota
+  const lim = limits(env), now = deps.now ? deps.now() : Date.now();
+  const key = `${q.mint}|${q.amount_usd ?? ""}|${q.amount_sol ?? ""}`;
+  const hit = cachedResult(key, lim.cache_s, now);
+  if (hit) return json({ ...hit.body, cache: { hit: true, age_s: Math.floor((now - hit.at) / 1000), ttl_s: lim.cache_s } });
+  const wait = rateLimit(clientIp(request), lim, now);
+  if (wait) return json({ error: "rate_limited", detail: `free demo: at most ${lim.per_ip} new checks per minute per IP (cached results are not counted)`, retry_after_s: wait, charged: false }, 429, { "retry-after": String(wait) });
+  const res = await compute();
+  if (res.status !== 200) return res;
+  const body = await res.json();
+  storeResult(key, body, now);
+  return json({ ...body, cache: { hit: false, ttl_s: lim.cache_s } });
 }
 
 export default { fetch: (request, env) => route(request, env).catch((e) => json({ error: "internal_error", detail: String(e.message || e).slice(0, 120), charged: false }, 500)) };

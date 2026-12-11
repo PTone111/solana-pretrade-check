@@ -82,10 +82,14 @@ No order is signed or sent. The printed order has `sent: false`.
 
 ## HTTP, MCP and x402
 
-`src/server.js` is a Cloudflare Workers `fetch` handler (config in `wrangler.toml`). Live demo: https://solana-pretrade-check.x402-bsc-tools.workers.dev (paid route asks for Solana devnet test USDC). It serves:
+`src/server.js` is a Cloudflare Workers `fetch` handler (config in `wrangler.toml`). Live demo: https://solana-pretrade-check.x402-bsc-tools.workers.dev. **The live demo is free**: the check route returns the verdict directly, no payment or wallet needed. It serves:
 - `GET /v1/pretrade-check?mint=..&amount_usd=..` (or `amount_sol`)
 - `GET /openapi.json`
 - `POST /mcp` (tool `solana_pretrade_check`)
+
+**Free demo limits** (free mode only): results are cached for 300 s per mint and amount (`cache.hit` in the response), and each client IP may start at most 10 new checks per minute (HTTP 429 with `retry_after_s` beyond that; cached results are not counted). There is also a cap of 120 new checks per minute per Worker isolate. Counters live in isolate memory, so this is a simple best-effort guard against scripted abuse of the CoinGecko quota, not an exact global quota. Tunable with `RESULT_CACHE_S`, `RATE_PER_IP_PER_MIN`, `RATE_GLOBAL_PER_MIN`.
+
+The x402 payment code is kept. **Set `PAYTO_SOLANA_DEVNET` to turn on x402 devnet billing.**
 
 Payment (x402 v2, `exact` scheme, $0.01 per call). The flow is the one used in our earlier x402 seller: 402 challenge → facilitator `/verify` → compute → `/settle` → 200 + `PAYMENT-RESPONSE`. Invalid input, an unsupported network, a failed verify or a failed computation is never charged.
 
@@ -106,7 +110,7 @@ npx wrangler secret put CG_API_KEY   # stored as a Worker secret, never in a fil
 npx wrangler deploy
 ```
 
-`wrangler.toml` sets only public values: `PAYTO_SOLANA_DEVNET` (devnet test-USDC receiving address). With it set, the paid route asks for $0.01 in Solana devnet USDC, which has no real value.
+`wrangler.toml` sets no payment address, so the deployed demo runs free (with the limits above). Set `PAYTO_SOLANA_DEVNET` (a devnet test-USDC receiving address, under `[vars]`) to turn on x402 devnet billing: the check route then asks for $0.01 in Solana devnet USDC, which has no real value.
 
 ## What is new since 2026-12-01
 
