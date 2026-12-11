@@ -82,9 +82,17 @@ export function decodeMint(data, owner) {
   return out;
 }
 
+// Keyed RPC providers (e.g. Helius ?api-key=) put the secret in the URL: only the origin may be shown or cached (some providers put the key in the path).
+export function publicRpcUrl(rpcUrl) {
+  try { const u = new URL(rpcUrl); return u.origin; } catch { return "invalid-rpc-url"; }
+}
+
 export async function rpcCall(rpcUrl, method, params, opts = {}) {
   const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
-  const r = await getJson(rpcUrl, { ...opts, method: "POST", body, cacheKey: `rpc:${rpcUrl}:${body}` });
+  const shown = publicRpcUrl(rpcUrl);
+  let r;
+  try { r = await getJson(rpcUrl, { ...opts, method: "POST", body, cacheKey: `rpc:${shown}:${body}` }); }
+  catch (e) { const err = new Error(String(e && e.message || e).split(rpcUrl).join(shown)); if (e && e.status) err.status = e.status; throw err; }
   if (r.data && r.data.error) throw new Error(`RPC ${method}: ${r.data.error.message || JSON.stringify(r.data.error)}`);
   return { result: r.data && r.data.result, fetched_at: r.fetched_at, from_cache: r.from_cache };
 }
@@ -93,7 +101,7 @@ export async function rpcCall(rpcUrl, method, params, opts = {}) {
 export async function readMint(mint, { rpcUrl = DEFAULT_RPC, kv, now } = {}) {
   const params = [mint, { encoding: "base64", commitment: "confirmed" }];
   const { result, fetched_at } = await rpcCall(rpcUrl, "getAccountInfo", params, { kv, now, fresh_s: 30 });
-  const source = { url: rpcUrl, method: "getAccountInfo", params, slot: result && result.context ? result.context.slot : null };
+  const source = { url: publicRpcUrl(rpcUrl), method: "getAccountInfo", params, slot: result && result.context ? result.context.slot : null };
   const v = result && result.value;
   if (!v) return { exists: false, source, fetched_at };
   const owner = v.owner;

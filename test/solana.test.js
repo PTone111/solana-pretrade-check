@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decodeMint, b58encode, b58decode, isMint, compareWithCg, TOKEN_PROGRAM, TOKEN_2022_PROGRAM, readMint } from "../src/solana.js";
+import { decodeMint, b58encode, b58decode, isMint, compareWithCg, TOKEN_PROGRAM, TOKEN_2022_PROGRAM, readMint, DEFAULT_RPC } from "../src/solana.js";
 import { buildMint, ext, authorityAddr, installFixture } from "./fixtures/scenarios.js";
 import { _clearCache } from "../src/http.js";
 
@@ -52,4 +52,21 @@ test("readMint via RPC fixture records source and slot", async () => {
 test("compareWithCg flags disagreement, unknown CG is not a disagreement", () => {
   const rows = compareWithCg({ mint_authority: "X", freeze_authority: null }, { mint_authority: { active: false, raw: "no" }, freeze_authority: { active: null, raw: null } });
   assert.equal(rows[0].agree, false); assert.equal(rows[1].agree, null);
+});
+
+test("keyed RPC URL never appears in source or error messages", async () => {
+  _clearCache();
+  const KEYED = "https://rpc.example.com/v1?api-key=SECRET123";
+  const { scenario, calls } = installFixture("rug");
+  const real = globalThis.fetch;
+  const fixtureFetch = globalThis.fetch;
+  globalThis.fetch = (url, opt) => fixtureFetch(url === KEYED ? DEFAULT_RPC : url, opt);
+  try {
+    const m = await readMint(scenario.mint, { rpcUrl: KEYED });
+    assert.equal(m.source.url, "https://rpc.example.com");
+    assert.ok(!JSON.stringify(m).includes("SECRET123"));
+    _clearCache();
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: "forbidden" }), { status: 403 });
+    await assert.rejects(readMint(scenario.mint, { rpcUrl: KEYED }), (e) => { assert.ok(!String(e.message).includes("SECRET123"), e.message); assert.match(e.message, /403/); return true; });
+  } finally { globalThis.fetch = real; }
 });
