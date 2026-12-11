@@ -132,8 +132,10 @@ async function mcp(request, env, deps) {
 }
 
 // Free-mode guard: a public free endpoint spends the operator's CoinGecko quota, so results are cached per
-// (mint, amount) and fresh computations are rate-limited per client IP and per isolate. State is in isolate
-// memory only (no KV/Durable Object): simple, best effort, resets when the isolate is recycled.
+// (mint, amount) and fresh computations are rate-limited per client IP plus a global cap.
+// On Cloudflare: Cache API (caches.default, shared per location) and Workers Rate Limiting bindings
+// RATE_LIMITER (key = IP) / GLOBAL_LIMITER (key = "all") from wrangler.toml. Without them (Node, tests) the same
+// limits run in isolate memory. Both are best effort per location, not an exact global quota.
 const GUARD = { results: new Map(), hits: new Map(), global: [] };
 export function _resetGuard() { GUARD.results.clear(); GUARD.hits.clear(); GUARD.global.length = 0; }
 const num = (v, d) => (Number(v) > 0 ? Number(v) : d);
@@ -160,6 +162,28 @@ function rateLimit(ip, lim, now) {
   if (GUARD.hits.size > 5000) for (const [k, v] of GUARD.hits) if (!keep(v).length) GUARD.hits.delete(k);
   return 0;
 }
+const edgeCache = () => (typeof caches !== "undefined" && caches.default ? caches.default : null);
+const cacheReq = (key) => new Request("https://result-cache.internal/v1/" + encodeURIComponent(key));
+async function getCached(key, lim, now) {
+  const mem = cachedResult(key, lim.cache_s, now); if (mem) return mem;
+  const edge = edgeCache(); if (!edge) return null;
+  try { const r = await edge.match(cacheReq(key)); if (!r) return null; const c = await r.json(); return now - c.at <= lim.cache_s * 1000 ? c : null; } catch { return null; }
+}
+async function putCached(key, body, lim, now) {
+  storeResult(key, body, now);
+  const edge = edgeCache(); if (!edge) return;
+  try { await edge.put(cacheReq(key), new Response(JSON.stringify({ at: now, body }), { headers: { "content-type": "application/json", "cache-control": `max-age=${lim.cache_s}` } })); } catch {}
+}
+async function limited(env, ip, lim, now) {
+  if (env.RATE_LIMITER && env.RATE_LIMITER.limit) {
+    try {
+      if (!(await env.RATE_LIMITER.limit({ key: "ip:" + ip })).success) return 60;
+      if (env.GLOBAL_LIMITER && !(await env.GLOBAL_LIMITER.limit({ key: "all" })).success) return 60;
+      return 0;
+    } catch {}
+  }
+  return rateLimit(ip, lim, now);
+}
 const clientIp = (request) => request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for")?.split(",")[0].trim() || "unknown";
 
 // deps.check lets tests and the CLI fixture mode swap the data layer.
@@ -183,14 +207,14 @@ export async function route(request, env, deps = {}) {
   if (options(env).length) return compute();   // paid mode: x402 already protects the upstream quota
   const lim = limits(env), now = deps.now ? deps.now() : Date.now();
   const key = `${q.mint}|${q.amount_usd ?? ""}|${q.amount_sol ?? ""}`;
-  const hit = cachedResult(key, lim.cache_s, now);
+  const hit = await getCached(key, lim, now);
   if (hit) return json({ ...hit.body, cache: { hit: true, age_s: Math.floor((now - hit.at) / 1000), ttl_s: lim.cache_s } });
-  const wait = rateLimit(clientIp(request), lim, now);
+  const wait = await limited(env, clientIp(request), lim, now);
   if (wait) return json({ error: "rate_limited", detail: `free demo: at most ${lim.per_ip} new checks per minute per IP (cached results are not counted)`, retry_after_s: wait, charged: false }, 429, { "retry-after": String(wait) });
   const res = await compute();
   if (res.status !== 200) return res;
   const body = await res.json();
-  storeResult(key, body, now);
+  await putCached(key, body, lim, now);
   return json({ ...body, cache: { hit: false, ttl_s: lim.cache_s } });
 }
 

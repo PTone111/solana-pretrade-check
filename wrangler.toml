@@ -9,3 +9,15 @@ workers_dev = true
 # Setting PAYTO_SOLANA_DEVNET turns on x402 devnet billing ($0.01 in Solana devnet test USDC), e.g.:
 # [vars]
 # PAYTO_SOLANA_DEVNET = "3wRBm8vRwy2TFfkDXNgxyBLA6cbcn814hyRpV9EHT8aB"
+
+# Free-demo abuse guard (Workers Rate Limiting; counters are per Cloudflare location). Mirrors the
+# in-memory defaults in src/server.js: 10 new checks / 60 s per IP, 120 / 60 s overall.
+[[ratelimits]]
+name = "RATE_LIMITER"
+namespace_id = "1001"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "GLOBAL_LIMITER"
+namespace_id = "1002"
+simple = { limit = 120, period = 60 }

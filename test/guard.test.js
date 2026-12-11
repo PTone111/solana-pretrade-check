@@ -50,3 +50,12 @@ test("paid mode bypasses the free-mode guard (still asks for payment)", async ()
   const c = counter();
   assert.equal((await call(100, "1.1.1.1", { check: c.check }, DEV)).status, 402); assert.equal(c.n, 0);
 });
+
+test("uses Workers Rate Limiting bindings when present", async () => {
+  const c = counter(); const seen = []; let allow = true;
+  const env = { RATE_LIMITER: { limit: async (o) => { seen.push(o.key); return { success: allow }; } }, GLOBAL_LIMITER: { limit: async (o) => { seen.push(o.key); return { success: true }; } } };
+  assert.equal((await call(1, "4.4.4.4", { check: c.check, now: () => 0 }, env)).status, 200);
+  assert.deepEqual(seen, ["ip:4.4.4.4", "all"]);
+  allow = false; const r = await call(2, "4.4.4.4", { check: c.check, now: () => 0 }, env);
+  assert.equal(r.status, 429); assert.equal(c.n, 1);
+});
