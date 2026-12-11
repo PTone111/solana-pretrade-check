@@ -58,6 +58,15 @@ test("compute failure is not charged", async () => {
   assert.equal(r.status, 502); assert.equal(j.charged, false); assert.ok(!calls.includes("https://fac.test/settle"));
 });
 
+test("free beta: OpenAPI x-price-usd and root price_usd are 0 with no payTo; configured price otherwise", async () => {
+  const o = await (await get("/openapi.json", {})).json();
+  assert.equal(o.paths["/v1/pretrade-check"].get["x-price-usd"], 0); assert.equal(o.paths["/v1/pretrade-check"].get["x-pricing"], "free beta");
+  const root = await (await get("/", {})).json();
+  assert.equal(root.endpoints[0].price_usd, 0); assert.equal(root.pricing, "free beta"); assert.match(root.positioning, /safety gate for Solana trading agents/);
+  const paid = await (await get("/openapi.json", PAID)).json();
+  assert.equal(paid.paths["/v1/pretrade-check"].get["x-price-usd"], 0.01);
+});
+
 test("OpenAPI and MCP describe the same tool", async () => {
   const o = await (await get("/openapi.json", {})).json();
   assert.ok(o.paths["/v1/pretrade-check"].get.parameters.find((p) => p.name === "mint").required);

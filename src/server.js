@@ -7,6 +7,11 @@ import { check, ATTRIBUTION } from "./check.js";
 import { isMint } from "./solana.js";
 
 const PRODUCT = "Solana Pre-Trade Check: allow / warn / block before an agent buys a token";
+const POSITIONING = "Open-source pre-trade safety gate for Solana trading agents. Free during beta.";
+const SOURCE = "https://github.com/PTone111/solana-pretrade-check";
+// Pricing: free beta. Nothing is charged unless a PAYTO_* address is configured (none is), so the live price is 0
+// and /openapi.json reports x-price-usd 0. micro/usd below are only used if x402 billing is switched on (devnet tests).
+// Planned post-beta price: $0.005 per call (not active).
 const ROUTE = {
   path: "/v1/pretrade-check", micro: 10000, usd: 0.01, name: "Solana Pre-Trade Check",
   tags: ["solana token check", "pre-trade check", "rug pull risk", "mint freeze authority", "price impact"],
@@ -96,10 +101,13 @@ export function parseQuery(sp) {
   return fix.length ? { error: "invalid_input", fix } : { mint, amount_usd: u, amount_sol: u ? null : s };
 }
 
-function openapi(origin) {
+// Live price: 0 while no payTo is configured (free beta), else the configured x402 price.
+const livePrice = (env) => (options(env).length ? ROUTE.usd : 0);
+
+function openapi(origin, env) {
   const parameters = Object.entries(ROUTE.params).map(([k, [d, ex]]) => ({ name: k, in: "query", required: k === "mint", description: d, schema: { type: "string" }, example: ex }));
-  return { openapi: "3.1.0", info: { title: PRODUCT, version: "0.1.0", description: "Read-only. Not financial advice." }, servers: [{ url: origin }],
-    paths: { [ROUTE.path]: { get: { operationId: "pretradeCheck", summary: ROUTE.name, description: ROUTE.desc, parameters, "x-price-usd": ROUTE.usd, "x-payment": "x402 v2 exact when payTo is configured",
+  return { openapi: "3.1.0", info: { title: PRODUCT, version: "0.1.0", description: POSITIONING + " Read-only. Not financial advice.", "x-source": SOURCE }, servers: [{ url: origin }],
+    paths: { [ROUTE.path]: { get: { operationId: "pretradeCheck", summary: ROUTE.name, description: ROUTE.desc, parameters, "x-price-usd": livePrice(env), "x-pricing": options(env).length ? "x402 v2 exact" : "free beta", "x-payment": "x402 v2 exact when payTo is configured",
       responses: { 200: { description: "Verdict", content: { "application/json": { example: EXAMPLE } } }, 400: { description: "Invalid input (not charged)" }, 402: { description: "Payment required (x402 v2)" }, 404: { description: "Mint not found (not charged)" }, 502: { description: "Upstream unavailable (not charged)" } } } } } };
 }
 
@@ -205,11 +213,11 @@ export async function route(request, env, deps = {}) {
   const u = new URL(request.url);
   if (u.pathname === "/mcp") return mcp(request, env, deps);
   if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
-  if (u.pathname === "/") return json({ service: "solana-pretrade-check", product: PRODUCT, endpoints: [{ path: ROUTE.path, price_usd: options(env).length ? ROUTE.usd : 0, description: ROUTE.desc }], openapi: "/openapi.json", mcp: "/mcp",
+  if (u.pathname === "/") return json({ service: "solana-pretrade-check", product: PRODUCT, positioning: POSITIONING, pricing: options(env).length ? "x402 pay per call" : "free beta", source: SOURCE, endpoints: [{ path: ROUTE.path, price_usd: livePrice(env), description: ROUTE.desc }], openapi: "/openapi.json", mcp: "/mcp",
     pay_with: options(env).map((o) => `${o.network} ${o.asset}${o.testnet ? " (devnet test USDC, no real value)" : ""}`), terms: "Experimental, unaudited, read-only. Not financial advice. Not charged if a result cannot be computed.", attribution: ATTRIBUTION,
     ...(options(env).length ? {} : { free_demo: { result_cache_s: limits(env).cache_s, new_checks_per_ip_per_min: limits(env).per_ip } }) });
   if (u.pathname === "/health") return json({ ok: true });
-  if (u.pathname === "/openapi.json") return json(openapi(u.origin));
+  if (u.pathname === "/openapi.json") return json(openapi(u.origin, env));
   if (u.pathname !== ROUTE.path) return json({ error: "not_found" }, 404);
   const sig = request.headers.get("PAYMENT-SIGNATURE");
   if (u.searchParams.get("mint") === null && !sig && options(env).length) return challenge(env, request.url, ROUTE);

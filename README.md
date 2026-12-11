@@ -1,5 +1,7 @@
 # solana-pretrade-check
 
+**An open-source pre-trade safety gate for Solana trading agents. Free during beta.**
+
 Before an AI agent buys a Solana token, it calls this check with the token mint and the buy size. It gets back **allow / warn / block** for that size. Each reason includes its threshold and the source URL it came from.
 
 Built for the Superteam × CoinGecko Long Tail hackathon (AI agent track). Read-only: it places no orders, holds no keys and moves no funds. It is not financial advice.
@@ -13,7 +15,7 @@ agent wants to buy X for $N ──► solana_pretrade_check(mint, amount_usd)  (
 allow → buy · warn → shrink or ask a human · block → don't buy
 ```
 
-[Powered by Coingecko API](https://www.coingecko.com/en/api/?utm_source=solana-pretrade-check&utm_medium=referral) · Live demo: https://solana-pretrade-check.x402-bsc-tools.workers.dev
+Data provided by [CoinGecko](https://www.coingecko.com/en/api/?utm_source=solana-pretrade-check&utm_medium=referral) · Live demo (free beta): https://solana-pretrade-check.x402-bsc-tools.workers.dev
 
 ## Screenshots
 
@@ -95,16 +97,18 @@ No order is signed or sent. The printed order has `sent: false`.
 
 ## HTTP, MCP and x402
 
-`src/server.js` is a Cloudflare Workers `fetch` handler (config in `wrangler.toml`). Live demo: https://solana-pretrade-check.x402-bsc-tools.workers.dev. **The live demo is free**: the check route returns the verdict directly, no payment or wallet needed. It serves:
+`src/server.js` is a Cloudflare Workers `fetch` handler (config in `wrangler.toml`). Live demo: https://solana-pretrade-check.x402-bsc-tools.workers.dev. **Free during beta**: the check route returns the verdict directly, no payment or wallet needed. It serves:
 - `GET /v1/pretrade-check?mint=..&amount_usd=..` (or `amount_sol`)
 - `GET /openapi.json`
 - `POST /mcp` (tool `solana_pretrade_check`)
 
-**Free demo limits** (free mode only): results are cached for 300 s per mint and amount (`cache.hit` in the response), and each client IP may start at most 10 new checks per minute (HTTP 429 with `retry_after_s` beyond that; cached results are not counted). There is also a cap of 120 new checks per minute overall. On Cloudflare the results and the per-minute counters are kept in the edge cache (per Cloudflare location), with the Workers Rate Limiting bindings (`RATE_LIMITER`, `GLOBAL_LIMITER` in `wrangler.toml`) as an extra layer; in Node and tests the same limits run in memory. A parallel burst can slip a few extra calls through. It is a simple guard against scripted abuse of the CoinGecko quota, not an exact global quota. Tunable with `RESULT_CACHE_S`, `RATE_PER_IP_PER_MIN`, `RATE_GLOBAL_PER_MIN`.
+**Free beta limits** (free mode only): results are cached for 300 s per mint and amount (`cache.hit` in the response), and each client IP may start at most 10 new checks per minute (HTTP 429 with `retry_after_s` beyond that; cached results are not counted). There is also a cap of 120 new checks per minute overall. On Cloudflare the results and the per-minute counters are kept in the edge cache (per Cloudflare location), with the Workers Rate Limiting bindings (`RATE_LIMITER`, `GLOBAL_LIMITER` in `wrangler.toml`) as an extra layer; in Node and tests the same limits run in memory. A parallel burst can slip a few extra calls through. It is a simple guard against scripted abuse of the CoinGecko quota, not an exact global quota. Tunable with `RESULT_CACHE_S`, `RATE_PER_IP_PER_MIN`, `RATE_GLOBAL_PER_MIN`.
 
-The x402 payment code is kept. **Set `PAYTO_SOLANA_DEVNET` to turn on x402 devnet billing.**
+`/openapi.json` reports `x-price-usd: 0` (`x-pricing: "free beta"`) and `GET /` reports `price_usd: 0` while no payment address is configured. No payment address is configured on the live service.
 
-Payment (x402 v2, `exact` scheme, $0.01 per call). The flow is the one used in our earlier x402 seller: 402 challenge → facilitator `/verify` → compute → `/settle` → 200 + `PAYMENT-RESPONSE`. Invalid input, an unsupported network, a failed verify or a failed computation is never charged.
+The x402 payment code is kept for later but is off. Setting `PAYTO_SOLANA_DEVNET` would turn on x402 devnet billing (test USDC only).
+
+Payment when switched on (x402 v2, `exact` scheme; off during the free beta). The flow is the one used in our earlier x402 seller: 402 challenge → facilitator `/verify` → compute → `/settle` → 200 + `PAYMENT-RESPONSE`. Invalid input, an unsupported network, a failed verify or a failed computation is never charged.
 
 | Env | Option offered |
 |---|---|
@@ -123,7 +127,7 @@ npx wrangler secret put CG_API_KEY   # stored as a Worker secret, never in a fil
 npx wrangler deploy
 ```
 
-`wrangler.toml` sets no payment address, so the deployed demo runs free (with the limits above). Set `PAYTO_SOLANA_DEVNET` (a devnet test-USDC receiving address, under `[vars]`) to turn on x402 devnet billing: the check route then asks for $0.01 in Solana devnet USDC, which has no real value.
+`wrangler.toml` sets no payment address, so the deployed service runs as a free beta (with the limits above). Setting `PAYTO_SOLANA_DEVNET` (a devnet test-USDC receiving address, under `[vars]`) would turn on x402 devnet billing: the check route would then ask for the code's test price in Solana devnet USDC, which has no real value.
 
 ## What is new since 2026-12-01
 
