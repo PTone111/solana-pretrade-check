@@ -62,7 +62,7 @@ Responses are cached for 60 s and served stale for up to 15 min if CoinGecko fai
 | Still on bonding curve | CoinGecko `launchpad_details` | yes | n/a |
 | Top-pool vs aggregate price gap | CoinGecko | > 5% | n/a |
 
-\*An established token has ≥ $1M liquidity and is listed or verified on CoinGecko (e.g. USDC, PYUSD). For these tokens the starred findings stop at **warn**: a central issuer, not a rug setup.
+\*An established token has ≥ $1M liquidity and is listed or verified on CoinGecko (e.g. USDC, PYUSD). For these tokens the starred findings stop at **warn**: a central issuer, not a rug setup. If an established token has a transfer-fee authority set, it is only reported (info, or pass at a 0% fee), not warned, unless the fee itself exceeds 1%.
 
 Thresholds were calibrated on 2026-12-11 against live data for 8 tokens: USDC, JUP, SOL, BONK, PYUSD, LIBRA, and two pump.fun tokens (one just graduated, one still on its bonding curve). The responses are saved in `test/fixtures/live/` and replayed by the tests.
 
@@ -82,7 +82,7 @@ No order is signed or sent. The printed order has `sent: false`.
 
 ## HTTP, MCP and x402
 
-`src/server.js` is a Workers-style `fetch` handler. It is not deployed. It serves:
+`src/server.js` is a Cloudflare Workers `fetch` handler (config in `wrangler.toml`). It serves:
 - `GET /v1/pretrade-check?mint=..&amount_usd=..` (or `amount_sol`)
 - `GET /openapi.json`
 - `POST /mcp` (tool `solana_pretrade_check`)
@@ -97,6 +97,16 @@ Payment (x402 v2, `exact` scheme, $0.01 per call). The flow is the one used in o
 | `PAYTO_BASE` | Base USDC |
 
 The receiving addresses are configuration only. This repository never creates, stores or uses a wallet or private key. The devnet flow is covered by tests with a mocked facilitator. It has **not** been run end to end with a real devnet payment.
+
+## Deploy
+
+```
+npm test
+npx wrangler secret put CG_API_KEY   # stored as a Worker secret, never in a file
+npx wrangler deploy
+```
+
+`wrangler.toml` sets only public values: `PAYTO_SOLANA_DEVNET` (devnet test-USDC receiving address). With it set, the paid route asks for $0.01 in Solana devnet USDC, which has no real value.
 
 ## What is new since 2026-12-01
 
@@ -113,10 +123,13 @@ The project was started on **2026-12-11**. All code in this repository was writt
 - `src/server.js`: HTTP, x402, MCP, OpenAPI
 - `bin/`: CLI, demo agent, live capture tools
 - `test/`: unit tests, synthetic scenarios, live replays
-- `SUBMISSION.md`: submission checklist
 
 ## Known limits
 - CoinGecko returned `is_honeypot: "unknown"` for every sampled Solana token. The honeypot rule has not been seen firing on live data.
 - Token age is a lower bound: the pools endpoint lists at most 20 pools, ranked by activity.
 - Jupiter lite-api is keyless today. If Jupiter starts requiring a key, the check falls back to the estimate until `JUP_API_KEY` is set.
 - The x402 devnet and mainnet Solana payment legs are tested only against a mocked facilitator.
+
+## License
+
+MIT, see `LICENSE`.

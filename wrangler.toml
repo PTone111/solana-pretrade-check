@@ -1,0 +1,8 @@
+name = "solana-pretrade-check"
+main = "src/server.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# Public, non-secret configuration. CG_API_KEY is set only with `wrangler secret put CG_API_KEY`.
+[vars]
+PAYTO_SOLANA_DEVNET = "3wRBm8vRwy2TFfkDXNgxyBLA6cbcn814hyRpV9EHT8aB"

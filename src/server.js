@@ -1,7 +1,7 @@
 // HTTP + MCP + OpenAPI wrapper (Cloudflare Workers style fetch handler; also runs on Node for tests and local use).
 // Payment plumbing copied from x402-seller-bsc/worker/src/index.js (x402 v2 exact): validate input -> 402 challenge ->
 // facilitator /verify -> compute -> /settle -> 200. Never charge for a result we failed to compute.
-// Not deployed. With no PAYTO_* configured the paid route runs free (local demo / judging mode).
+// With no PAYTO_* configured the paid route runs free (local demo / judging mode).
 // UNVERIFIED: Solana exact-scheme details (extra.feePayer from the facilitator) have not been tested end to end.
 import { check } from "./check.js";
 import { isMint } from "./solana.js";
@@ -10,7 +10,7 @@ const PRODUCT = "Solana Pre-Trade Check: allow / warn / block before an agent bu
 const ROUTE = {
   path: "/v1/pretrade-check", micro: 10000, usd: 0.01, name: "Solana Pre-Trade Check",
   tags: ["solana token check", "pre-trade check", "rug pull risk", "mint freeze authority", "price impact"],
-  desc: "Call BEFORE buying a Solana token. Pass ?mint=<token mint>&amount_usd=100 (or amount_sol=1). Returns verdict allow/warn/block for that buy size with every reason, its threshold and its source URL: mint and freeze authority (read on-chain and cross-checked with CoinGecko), Token-2022 extensions (permanent delegate, transfer fee, transfer hook, default frozen, pausable, non-transferable), CoinGecko honeypot flag, top-10 holder concentration, developer holding, pool liquidity, estimated price impact, token age. Read-only, not financial advice; you are not charged if data is unavailable.",
+  desc: "Call BEFORE buying a Solana token. Pass ?mint=<token mint>&amount_usd=100 (or amount_sol=1). Returns verdict allow/warn/block for that buy size with every reason, its threshold and its source URL: mint and freeze authority (read on-chain and cross-checked with CoinGecko), Token-2022 extensions (permanent delegate, transfer fee, transfer hook, default frozen, pausable, non-transferable), CoinGecko honeypot flag, top-10 holder concentration, developer holding, pool liquidity, price impact for this buy size measured from two Jupiter quotes (buy size vs a $1 / 0.01 SOL reference; pool-liquidity estimate only if Jupiter is unavailable), Jupiter route availability, token age. Read-only, not financial advice; you are not charged if data is unavailable.",
   params: { mint: ["Token mint address (base58)", "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"], amount_usd: ["Buy size in USD (give this or amount_sol)", "100"], amount_sol: ["Optional: buy size in SOL instead of USD", "1"] },
 };
 const EXAMPLE = { mint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", verdict: "allow", amount: { usd: 100 },

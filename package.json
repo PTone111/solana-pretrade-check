@@ -2,6 +2,7 @@
   "name": "solana-pretrade-check",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Pre-trade check for AI agents buying Solana tokens: allow / warn / block by buy size, every number with its source URL.",
   "bin": { "solana-pretrade-check": "bin/cli.js" },
