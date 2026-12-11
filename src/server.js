@@ -1,0 +1,140 @@
+// HTTP + MCP + OpenAPI wrapper (Cloudflare Workers style fetch handler; also runs on Node for tests and local use).
+// Payment plumbing copied from x402-seller-bsc/worker/src/index.js (x402 v2 exact): validate input -> 402 challenge ->
+// facilitator /verify -> compute -> /settle -> 200. Never charge for a result we failed to compute.
+// Not deployed. With no PAYTO_* configured the paid route runs free (local demo / judging mode).
+// UNVERIFIED: Solana exact-scheme details (extra.feePayer from the facilitator) have not been tested end to end.
+import { check } from "./check.js";
+import { isMint } from "./solana.js";
+
+const PRODUCT = "Solana Pre-Trade Check: allow / warn / block before an agent buys a token";
+const ROUTE = {
+  path: "/v1/pretrade-check", micro: 10000, usd: 0.01, name: "Solana Pre-Trade Check",
+  tags: ["solana token check", "pre-trade check", "rug pull risk", "mint freeze authority", "price impact"],
+  desc: "Call BEFORE buying a Solana token. Pass ?mint=<token mint>&amount_usd=100 (or amount_sol=1). Returns verdict allow/warn/block for that buy size with every reason, its threshold and its source URL: mint and freeze authority (read on-chain and cross-checked with CoinGecko), Token-2022 extensions (permanent delegate, transfer fee, transfer hook, default frozen, pausable, non-transferable), CoinGecko honeypot flag, top-10 holder concentration, developer holding, pool liquidity, estimated price impact, token age. Read-only, not financial advice; you are not charged if data is unavailable.",
+  params: { mint: ["Token mint address (base58)", "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"], amount_usd: ["Buy size in USD (give this or amount_sol)", "100"], amount_sol: ["Optional: buy size in SOL instead of USD", "1"] },
+};
+const EXAMPLE = { mint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", verdict: "allow", amount: { usd: 100 },
+  checks: [{ id: "mint_authority", level: "pass", value: "revoked", threshold: "must be revoked", sources: ["https://api.mainnet-beta.solana.com getAccountInfo(...)"] }],
+  estimates: { liquidity_usd: 5000000, price_impact: { method: "pool_liquidity_estimate", aggregate_pct: 0.004 } } };
+
+const SOLANA_MAINNET = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp";
+const USDC_SOL = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+export function options(env) {
+  const o = [];
+  if (env.PAYTO_SOLANA && env.SVM_FEE_PAYER) o.push({ network: SOLANA_MAINNET, asset: USDC_SOL, decimals: 6, payTo: env.PAYTO_SOLANA, extra: { feePayer: env.SVM_FEE_PAYER } });
+  if (env.PAYTO_BASE) o.push({ network: "eip155:8453", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", decimals: 6, payTo: env.PAYTO_BASE, extra: { name: "USD Coin", version: "2" } });
+  return o;
+}
+export const atomic = (route, opt) => ((BigInt(route.micro) * 10n ** BigInt(opt.decimals)) / 1000000n).toString();
+
+const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+const b64 = (o) => btoa(unescape(encodeURIComponent(JSON.stringify(o))));
+function decodePayment(h) {
+  for (const f of [(s) => atob(s), (s) => s]) { try { return JSON.parse(f(h)); } catch {} }
+  return null;
+}
+const requirements = (route, opt) => ({ scheme: "exact", network: opt.network, amount: atomic(route, opt), asset: opt.asset, payTo: opt.payTo, maxTimeoutSeconds: 300, extra: opt.extra });
+function paymentRequired(env, url, route, error) {
+  const c = new URL(url);
+  const pr = { x402Version: 2, resource: { url: c.origin + c.pathname, description: route.desc, mimeType: "application/json", serviceName: route.name, tags: route.tags },
+    accepts: options(env).map((o) => requirements(route, o)) };
+  if (error) pr.error = error;
+  return pr;
+}
+function challenge(env, url, route, error) { const pr = paymentRequired(env, url, route, error); return json(pr, 402, { "PAYMENT-REQUIRED": b64(pr) }); }
+async function postJson(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "user-agent": "solana-pretrade-check/0.1" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
+  let j = {}; try { j = await r.json(); } catch {}
+  return { status: r.status, body: j };
+}
+const pick = (o, k) => (k in o ? o[k] : (o.data || {})[k]);
+
+export async function paid(request, env, route, compute) {
+  const run = async () => {
+    try { const r = await compute(); if (r && r._status) { const { _status, ...rest } = r; return { res: json(rest, _status) }; } return { result: r }; }
+    catch (e) { return { res: json({ error: "upstream_unavailable", detail: String(e.message || e).slice(0, 160), charged: false }, 502) }; }
+  };
+  const opts = options(env);
+  if (!opts.length) { const o = await run(); return o.res || json({ ...o.result, payment: "free (no payTo configured)" }); }
+  const url = request.url, sig = request.headers.get("PAYMENT-SIGNATURE");
+  if (!sig) return challenge(env, url, route);
+  const payload = decodePayment(sig);
+  if (!payload) return challenge(env, url, route, "invalid_payload");
+  const opt = opts.find((o) => o.network === (payload.accepted && payload.accepted.network));
+  if (!opt) return challenge(env, url, route, "unsupported_network");
+  payload.resource = paymentRequired(env, url, route).resource;
+  const fac = (env.FACILITATOR || "https://facilitator.payai.network").replace(/\/$/, "");
+  const body = { x402Version: 2, paymentPayload: payload, paymentRequirements: requirements(route, opt) };
+  let v; try { v = await postJson(fac + "/verify", body); } catch { return json({ error: "facilitator_unavailable" }, 503); }
+  if (v.status !== 200 || !pick(v.body, "isValid")) return challenge(env, url, route, "verify_failed");
+  const o = await run(); if (o.res) return o.res;
+  let s; try { s = await postJson(fac + "/settle", body); } catch { return json({ error: "facilitator_unavailable", charged: false }, 503); }
+  if (s.status !== 200 || !pick(s.body, "success")) return challenge(env, url, route, "settle_failed");
+  return json(o.result, 200, { "PAYMENT-RESPONSE": b64(s.body) });
+}
+
+export function parseQuery(sp) {
+  const mint = sp.get("mint"), usd = sp.get("amount_usd"), sol = sp.get("amount_sol");
+  const fix = [];
+  if (!isMint(mint || "")) fix.push("mint: Solana token mint address (base58, 32 bytes)");
+  const u = usd === null ? null : Number(usd), s = sol === null ? null : Number(sol);
+  if (u === null && s === null) fix.push("amount_usd or amount_sol is required");
+  if (u !== null && !(u > 0 && u <= 10000000)) fix.push("amount_usd: number > 0 and <= 10000000");
+  if (s !== null && !(s > 0 && s <= 100000)) fix.push("amount_sol: number > 0 and <= 100000");
+  return fix.length ? { error: "invalid_input", fix } : { mint, amount_usd: u, amount_sol: u ? null : s };
+}
+
+function openapi(origin) {
+  const parameters = Object.entries(ROUTE.params).map(([k, [d, ex]]) => ({ name: k, in: "query", required: k === "mint", description: d, schema: { type: "string" }, example: ex }));
+  return { openapi: "3.1.0", info: { title: PRODUCT, version: "0.1.0", description: "Read-only. Not financial advice." }, servers: [{ url: origin }],
+    paths: { [ROUTE.path]: { get: { operationId: "pretradeCheck", summary: ROUTE.name, description: ROUTE.desc, parameters, "x-price-usd": ROUTE.usd, "x-payment": "x402 v2 exact when payTo is configured",
+      responses: { 200: { description: "Verdict", content: { "application/json": { example: EXAMPLE } } }, 400: { description: "Invalid input (not charged)" }, 402: { description: "Payment required (x402 v2)" }, 404: { description: "Mint not found (not charged)" }, 502: { description: "Upstream unavailable (not charged)" } } } } } };
+}
+
+const TOOL = { name: "solana_pretrade_check", description: ROUTE.desc.replace(/\s*Pass \?[^.]*\)\./, "") + " Arguments are described in inputSchema.",
+  inputSchema: { type: "object", properties: { mint: { type: "string", description: ROUTE.params.mint[0] }, amount_usd: { type: "number", description: ROUTE.params.amount_usd[0] }, amount_sol: { type: "number", description: ROUTE.params.amount_sol[0] } }, required: ["mint"] },
+  annotations: { readOnlyHint: true, openWorldHint: true } };
+
+async function mcp(request, env, deps) {
+  if (request.method !== "POST") return json({ error: "use POST with JSON-RPC (MCP streamable HTTP)" }, 405, { allow: "POST" });
+  let msg; try { msg = await request.json(); } catch { return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }, 400); }
+  if (Array.isArray(msg)) return json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "batches not supported" } }, 400);
+  const id = msg.id ?? null; const ok = (result) => json({ jsonrpc: "2.0", id, result }); const err = (code, message) => json({ jsonrpc: "2.0", id, error: { code, message } });
+  if (msg.id === undefined) return new Response(null, { status: 202 });
+  if (msg.method === "initialize") return ok({ protocolVersion: (msg.params && msg.params.protocolVersion) || "2025-06-18", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "solana-pretrade-check", title: PRODUCT, version: "0.1.0" },
+    instructions: "Call solana_pretrade_check before buying any Solana token and follow the verdict: block = do not buy, warn = ask the user or reduce size, allow = proceed. If the tool returns an x402 PaymentRequired object, sign one accepts[] option and call again with params._meta['x402/payment']." });
+  if (msg.method === "ping") return ok({});
+  if (msg.method === "tools/list") return ok({ tools: [TOOL] });
+  if (msg.method !== "tools/call") return err(-32601, "method not found");
+  if (!msg.params || msg.params.name !== TOOL.name) return err(-32602, "unknown tool: " + (msg.params && msg.params.name));
+  const u = new URL(ROUTE.path, request.url);
+  for (const [k, v] of Object.entries(msg.params.arguments || {})) if (v !== null && v !== undefined) u.searchParams.set(k, String(v));
+  const headers = {}; const pay = msg.params._meta && msg.params._meta["x402/payment"];
+  if (pay) headers["PAYMENT-SIGNATURE"] = typeof pay === "string" ? pay : b64(pay);
+  const inner = await route(new Request(u, { headers }), env, deps);
+  const body = await inner.json().catch(() => ({}));
+  const res = { content: [{ type: "text", text: JSON.stringify(body) }], structuredContent: body };
+  if (inner.status !== 200) res.isError = true;
+  const pr = inner.headers.get("PAYMENT-RESPONSE"); if (pr) res._meta = { "x402/payment-response": decodePayment(pr) };
+  return ok(res);
+}
+
+// deps.check lets tests and the CLI fixture mode swap the data layer.
+export async function route(request, env, deps = {}) {
+  const u = new URL(request.url);
+  if (u.pathname === "/mcp") return mcp(request, env, deps);
+  if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+  if (u.pathname === "/") return json({ service: "solana-pretrade-check", product: PRODUCT, endpoints: [{ path: ROUTE.path, price_usd: options(env).length ? ROUTE.usd : 0, description: ROUTE.desc }], openapi: "/openapi.json", mcp: "/mcp",
+    pay_with: options(env).map((o) => `${o.network} ${o.asset}`), terms: "Experimental, unaudited, read-only. Not financial advice. Not charged if a result cannot be computed." });
+  if (u.pathname === "/health") return json({ ok: true });
+  if (u.pathname === "/openapi.json") return json(openapi(u.origin));
+  if (u.pathname !== ROUTE.path) return json({ error: "not_found" }, 404);
+  const sig = request.headers.get("PAYMENT-SIGNATURE");
+  if (u.searchParams.get("mint") === null && !sig && options(env).length) return challenge(env, request.url, ROUTE);
+  const q = parseQuery(u.searchParams);
+  if (q.error) return json(q, 400);
+  const run = deps.check || check;
+  return paid(request, env, ROUTE, () => run(q.mint, { amount_usd: q.amount_usd, amount_sol: q.amount_sol, cgKey: env.CG_API_KEY, rpcUrl: env.SOLANA_RPC_URL, kv: env.CACHE }));
+}
+
+export default { fetch: (request, env) => route(request, env).catch((e) => json({ error: "internal_error", detail: String(e.message || e).slice(0, 120), charged: false }, 500)) };
