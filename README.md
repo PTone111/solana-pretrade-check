@@ -87,7 +87,7 @@ No order is signed or sent. The printed order has `sent: false`.
 - `GET /openapi.json`
 - `POST /mcp` (tool `solana_pretrade_check`)
 
-**Free demo limits** (free mode only): results are cached for 300 s per mint and amount (`cache.hit` in the response), and each client IP may start at most 10 new checks per minute (HTTP 429 with `retry_after_s` beyond that; cached results are not counted). There is also a cap of 120 new checks per minute overall. On Cloudflare this uses the Cache API and Workers Rate Limiting bindings (`RATE_LIMITER`, `GLOBAL_LIMITER` in `wrangler.toml`), whose counters are per Cloudflare location; without the bindings (Node, tests) the same limits run in memory. It is a simple guard against scripted abuse of the CoinGecko quota, not an exact global quota. Tunable with `RESULT_CACHE_S`, `RATE_PER_IP_PER_MIN`, `RATE_GLOBAL_PER_MIN`.
+**Free demo limits** (free mode only): results are cached for 300 s per mint and amount (`cache.hit` in the response), and each client IP may start at most 10 new checks per minute (HTTP 429 with `retry_after_s` beyond that; cached results are not counted). There is also a cap of 120 new checks per minute overall. On Cloudflare the results and the per-minute counters are kept in the edge cache (per Cloudflare location), with the Workers Rate Limiting bindings (`RATE_LIMITER`, `GLOBAL_LIMITER` in `wrangler.toml`) as an extra layer; in Node and tests the same limits run in memory. A parallel burst can slip a few extra calls through. It is a simple guard against scripted abuse of the CoinGecko quota, not an exact global quota. Tunable with `RESULT_CACHE_S`, `RATE_PER_IP_PER_MIN`, `RATE_GLOBAL_PER_MIN`.
 
 The x402 payment code is kept. **Set `PAYTO_SOLANA_DEVNET` to turn on x402 devnet billing.**
 

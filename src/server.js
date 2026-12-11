@@ -133,9 +133,9 @@ async function mcp(request, env, deps) {
 
 // Free-mode guard: a public free endpoint spends the operator's CoinGecko quota, so results are cached per
 // (mint, amount) and fresh computations are rate-limited per client IP plus a global cap.
-// On Cloudflare: Cache API (caches.default, shared per location) and Workers Rate Limiting bindings
-// RATE_LIMITER (key = IP) / GLOBAL_LIMITER (key = "all") from wrangler.toml. Without them (Node, tests) the same
-// limits run in isolate memory. Both are best effort per location, not an exact global quota.
+// Layers: isolate memory, then counters in the Cloudflare edge cache (shared per location), then the Workers
+// Rate Limiting bindings RATE_LIMITER / GLOBAL_LIMITER from wrangler.toml. Best effort per location, not an
+// exact global quota. Results are cached in memory and in caches.default.
 const GUARD = { results: new Map(), hits: new Map(), global: [] };
 export function _resetGuard() { GUARD.results.clear(); GUARD.hits.clear(); GUARD.global.length = 0; }
 const num = (v, d) => (Number(v) > 0 ? Number(v) : d);
@@ -174,15 +174,29 @@ async function putCached(key, body, lim, now) {
   const edge = edgeCache(); if (!edge) return;
   try { await edge.put(cacheReq(key), new Response(JSON.stringify({ at: now, body }), { headers: { "content-type": "application/json", "cache-control": `max-age=${lim.cache_s}` } })); } catch {}
 }
+// Fixed one-minute window counter kept in the location's edge cache (read, +1, write). Not atomic, so a
+// parallel burst can slip a few extra calls through, but sequential scripted calls are caught. The Workers
+// Rate Limiting binding was measured on 2026-12-11 to let 13/13 sequential calls through at limit 10
+// (eventually consistent), so it is only an extra layer.
+async function edgeCount(edge, name, now) {
+  const win = Math.floor(now / 60000), req = cacheReq(`rl:${name}:${win}`);
+  let n = 0; try { const r = await edge.match(req); if (r) n = Number(await r.text()) || 0; } catch {}
+  n += 1;
+  try { await edge.put(req, new Response(String(n), { headers: { "cache-control": "max-age=120" } })); } catch {}
+  return { n, wait: Math.max(1, Math.ceil(((win + 1) * 60000 - now) / 1000)) };
+}
 async function limited(env, ip, lim, now) {
-  if (env.RATE_LIMITER && env.RATE_LIMITER.limit) {
-    try {
-      if (!(await env.RATE_LIMITER.limit({ key: "ip:" + ip })).success) return 60;
-      if (env.GLOBAL_LIMITER && !(await env.GLOBAL_LIMITER.limit({ key: "all" })).success) return 60;
-      return 0;
-    } catch {}
+  const mem = rateLimit(ip, lim, now); if (mem) return mem;
+  const edge = edgeCache();
+  if (edge) {
+    const a = await edgeCount(edge, "ip:" + ip, now); if (a.n > lim.per_ip) return a.wait;
+    const g = await edgeCount(edge, "all", now); if (g.n > lim.global) return g.wait;
   }
-  return rateLimit(ip, lim, now);
+  try {
+    if (env.RATE_LIMITER && !(await env.RATE_LIMITER.limit({ key: "ip:" + ip })).success) return 60;
+    if (env.GLOBAL_LIMITER && !(await env.GLOBAL_LIMITER.limit({ key: "all" })).success) return 60;
+  } catch {}
+  return 0;
 }
 const clientIp = (request) => request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for")?.split(",")[0].trim() || "unknown";
 

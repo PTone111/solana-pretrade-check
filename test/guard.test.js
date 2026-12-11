@@ -51,11 +51,24 @@ test("paid mode bypasses the free-mode guard (still asks for payment)", async ()
   assert.equal((await call(100, "1.1.1.1", { check: c.check }, DEV)).status, 402); assert.equal(c.n, 0);
 });
 
-test("uses Workers Rate Limiting bindings when present", async () => {
+test("uses Workers Rate Limiting bindings as an extra layer", async () => {
   const c = counter(); const seen = []; let allow = true;
   const env = { RATE_LIMITER: { limit: async (o) => { seen.push(o.key); return { success: allow }; } }, GLOBAL_LIMITER: { limit: async (o) => { seen.push(o.key); return { success: true }; } } };
   assert.equal((await call(1, "4.4.4.4", { check: c.check, now: () => 0 }, env)).status, 200);
   assert.deepEqual(seen, ["ip:4.4.4.4", "all"]);
   allow = false; const r = await call(2, "4.4.4.4", { check: c.check, now: () => 0 }, env);
   assert.equal(r.status, 429); assert.equal(c.n, 1);
+});
+
+test("edge-cache counter catches sequential calls even when the binding always allows", async () => {
+  const store = new Map();
+  globalThis.caches = { default: { match: async (r) => (store.has(r.url) ? new Response(store.get(r.url)) : undefined), put: async (r, res) => { store.set(r.url, await res.text()); } } };
+  try {
+    const c = counter(); const env = { RATE_LIMITER: { limit: async () => ({ success: true }) } };
+    for (let i = 1; i <= 10; i++) { _resetGuard(); assert.equal((await call(i, "5.5.5.5", { check: c.check, now: () => 1000 }, env)).status, 200); }
+    _resetGuard(); const r = await call(11, "5.5.5.5", { check: c.check, now: () => 1000 }, env);
+    assert.equal(r.status, 429, "isolate memory was reset each time, so the edge counter must catch it");
+    _resetGuard(); const hit = await (await call(3, "6.6.6.6", { check: c.check, now: () => 2000 }, env)).json();
+    assert.equal(hit.cache.hit, true, "result served from edge cache after isolate reset"); assert.equal(c.n, 10);
+  } finally { delete globalThis.caches; }
 });
