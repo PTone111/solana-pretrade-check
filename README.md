@@ -82,7 +82,7 @@ No order is signed or sent. The printed order has `sent: false`.
 
 ## HTTP, MCP and x402
 
-`src/server.js` is a Cloudflare Workers `fetch` handler (config in `wrangler.toml`). It serves:
+`src/server.js` is a Cloudflare Workers `fetch` handler (config in `wrangler.toml`). Live demo: https://solana-pretrade-check.x402-bsc-tools.workers.dev (paid route asks for Solana devnet test USDC). It serves:
 - `GET /v1/pretrade-check?mint=..&amount_usd=..` (or `amount_sol`)
 - `GET /openapi.json`
 - `POST /mcp` (tool `solana_pretrade_check`)
